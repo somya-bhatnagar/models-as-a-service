@@ -144,6 +144,7 @@ DEPLOY_MODE="${DEPLOY_MODE:-operator}"
 POLICY_ENGINE="${POLICY_ENGINE:-}"  # Auto-determined unless set via env or --policy-engine
 RHCL_STARTING_CSV="${RHCL_STARTING_CSV:-}"
 RHCL_NAMESPACE="${RHCL_NAMESPACE:-kuadrant-system}"
+RHCL_CATALOG_IMAGE="${RHCL_CATALOG_IMAGE:-}"
 NAMESPACE="${DEPLOYMENT_NAMESPACE:-}"  # Auto-determined based on operator type
 ENABLE_TLS_BACKEND="${ENABLE_TLS_BACKEND:-true}"
 ENABLE_KEYCLOAK="${ENABLE_KEYCLOAK:-false}"
@@ -280,6 +281,7 @@ ENVIRONMENT VARIABLES:
   OPERATOR_TYPE             Operator type (rhoai/odh)
   POLICY_ENGINE             Policy engine override (rhcl|kuadrant)
   RHCL_STARTING_CSV         Pin RHCL operator CSV (default: channel head on redhat-operators)
+  RHCL_CATALOG_IMAGE        Pre-release RHCL OLM index. Retargets rhcl-operator after Helm.
   RHCL_NAMESPACE            RHCL operator/Kuadrant workload namespace (default: kuadrant-system)
   EXTERNAL_OIDC             Enable external OIDC on maas-api (true/false)
   OIDC_ISSUER_URL           External OIDC issuer URL for maas-api AuthPolicy patching
@@ -559,7 +561,7 @@ validate_configuration() {
   export NAMESPACE OPERATOR_TYPE DEPLOY_MODE
   export POLICY_ENGINE OPERATOR_CATALOG OPERATOR_IMAGE OPERATOR_CHANNEL
   export MAAS_API_IMAGE MAAS_CONTROLLER_IMAGE AI_GATEWAY_OPERATOR_IMAGE
-  export PAYLOAD_PROCESSING_IMAGE RHCL_STARTING_CSV RHCL_NAMESPACE
+  export PAYLOAD_PROCESSING_IMAGE RHCL_STARTING_CSV RHCL_NAMESPACE RHCL_CATALOG_IMAGE
 
   log_info "Configuration validated successfully"
 }

@@ -60,6 +60,13 @@ OPERATOR_IMAGE="${OPERATOR_IMAGE:-}"
 OPERATOR_CHANNEL="${OPERATOR_CHANNEL:-}"
 RHCL_STARTING_CSV="${RHCL_STARTING_CSV:-}"
 RHCL_NAMESPACE="${RHCL_NAMESPACE:-kuadrant-system}"
+# Optional OLM index for a pre-release RHCL build. The chart always subscribes
+# rhcl-operator to redhat-operators; when this is set we add a CatalogSource and
+# retarget the Subscription after Helm, because dependencies.rhcl.olm.source is
+# not passed through to the Subscription template.
+RHCL_CATALOG_IMAGE="${RHCL_CATALOG_IMAGE:-}"
+RHCL_CATALOG_NAME="${RHCL_CATALOG_NAME:-qe-rhcl-prerelease}"
+RHCL_CATALOG_NAMESPACE="${RHCL_CATALOG_NAMESPACE:-openshift-marketplace}"
 
 CRD_WAIT_TIMEOUT="${CRD_WAIT_TIMEOUT:-600}"
 
@@ -216,6 +223,55 @@ build_helm_sets() {
   if [[ -n "$RHCL_STARTING_CSV" ]]; then
     HELM_SETS+=(--set "dependencies.rhcl.olm.version=${RHCL_STARTING_CSV}")
   fi
+}
+
+install_rhcl_prerelease_catalog() {
+  [[ -n "$RHCL_CATALOG_IMAGE" ]] || return 0
+  if [[ "${POLICY_ENGINE:-rhcl}" != "rhcl" ]]; then
+    log_info "RHCL_CATALOG_IMAGE is set but POLICY_ENGINE=${POLICY_ENGINE}; leaving the policy engine catalog unchanged"
+    return 0
+  fi
+
+  log_info "Installing RHCL catalog ${RHCL_CATALOG_NAME} from ${RHCL_CATALOG_IMAGE}"
+  create_custom_catalogsource "$RHCL_CATALOG_NAME" "$RHCL_CATALOG_NAMESPACE" "$RHCL_CATALOG_IMAGE"
+}
+
+# Helm renders the RHCL Subscription from redhat-operators. Point it at the
+# pre-release CatalogSource after the last helm upgrade, which would otherwise
+# put the source back.
+retarget_rhcl_subscription() {
+  [[ -n "$RHCL_CATALOG_IMAGE" ]] || return 0
+  [[ "${POLICY_ENGINE:-rhcl}" == "rhcl" ]] || return 0
+
+  log_info "Pointing rhcl-operator at catalog ${RHCL_CATALOG_NAME}"
+  kubectl patch subscription rhcl-operator -n "$RHCL_NAMESPACE" --type merge -p \
+    "{\"spec\":{\"source\":\"${RHCL_CATALOG_NAME}\",\"sourceNamespace\":\"${RHCL_CATALOG_NAMESPACE}\",\"channel\":\"stable\"}}"
+
+  local elapsed=0
+  local timeout=900
+  local csv=""
+  while [[ $elapsed -lt $timeout ]]; do
+    csv=$(kubectl get subscription rhcl-operator -n "$RHCL_NAMESPACE" -o jsonpath='{.status.installedCSV}' 2>/dev/null || true)
+    log_info "  rhcl-operator installedCSV: ${csv:-pending} (${elapsed}s / ${timeout}s)"
+    if [[ "$csv" == *1.5.1* ]]; then
+      local phase
+      phase=$(kubectl get csv "$csv" -n "$RHCL_NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+      log_info "  CSV ${csv} phase: ${phase:-unknown}"
+      if [[ "$phase" == "Succeeded" ]]; then
+        log_info "RHCL 1.5.1 is installed: $csv"
+        return 0
+      fi
+    fi
+    sleep 15
+    elapsed=$((elapsed + 15))
+  done
+
+  kubectl get subscription rhcl-operator -n "$RHCL_NAMESPACE" -o yaml || true
+  kubectl get csv -n "$RHCL_NAMESPACE" || true
+  kubectl describe catalogsource "$RHCL_CATALOG_NAME" -n "$RHCL_CATALOG_NAMESPACE" || true
+  kubectl logs -n "$RHCL_CATALOG_NAMESPACE" -l "olm.catalogSource=${RHCL_CATALOG_NAME}" --tail=80 || true
+  log_error "rhcl-operator did not reach a Succeeded 1.5.1 CSV from ${RHCL_CATALOG_IMAGE}"
+  return 1
 }
 
 setup_policy_engine_helm_sets() {
@@ -484,6 +540,7 @@ main() {
   log_info "  Deployment mode: $DEPLOY_MODE"
   log_info "  Ingress mode: $INGRESS_MODE"
   log_info "  Policy engine: ${POLICY_ENGINE:-auto}"
+  log_info "  RHCL catalog image: ${RHCL_CATALOG_IMAGE:-redhat-operators channel head}"
   log_info "  Chart source: ${ODH_GITOPS_CHART_PATH:-${ODH_GITOPS_REPO} @ ${ODH_GITOPS_BRANCH} (${ODH_GITOPS_COMMIT:-latest})}"
   log_info "  MaaS controller image: ${MAAS_CONTROLLER_IMAGE:-chart default}"
   log_info "  MaaS API image: ${MAAS_API_IMAGE:-chart default}"
@@ -493,6 +550,7 @@ main() {
   ensure_helm
   resolve_chart_path
   build_helm_sets
+  install_rhcl_prerelease_catalog
 
   log_info ""
   log_info "Phase 1: Installing operators via Helm chart..."
@@ -531,6 +589,7 @@ main() {
   # force the second pass to render those CRs explicitly.
   HELM_SETS+=(--set skipCrdCheck=true)
   run_helm_install
+  retarget_rhcl_subscription
 
   if [[ "${POLICY_ENGINE:-rhcl}" =~ ^(rhcl|kuadrant)$ ]]; then
     log_info "Waiting for Kuadrant policy engine to become ready..."
